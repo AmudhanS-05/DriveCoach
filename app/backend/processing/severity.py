@@ -45,10 +45,6 @@ def build_llm_summary(feature_row: dict) -> str:
 
 
 def assign_severity(feature_row: dict) -> str:
-    """
-    Optional helper for UI coloring / aggregation.
-    NOT used for LLM prompting.
-    """
 
     score = 0
 

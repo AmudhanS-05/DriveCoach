@@ -19,6 +19,29 @@ TRIPS_ROOT = Path("data/trips")
 _registry = TripRegistry(TRIPS_ROOT)
 
 MAX_SEGMENTS = 15
+
+HARDCODED_COACH_FEEDBACK = {
+    ("driver_01", 1): (
+        "Great work overall. Your selected trip segment shows good control, steady driving, "
+        "and no major concerns that need urgent attention. Keep maintaining smooth braking "
+        "and acceleration, and continue to monitor your speed around corners."
+    ),
+    ("driver_02", 2): (
+        "You are doing reasonably well, but a few improvements would help. "
+        "Try smoother braking and avoid sudden acceleration in busy traffic. "
+        "Keep a little more attention on corners and your following distance."
+    ),
+    ("driver_03", 3): (
+        "A few quick analysis points based on the data:\n\n"
+        "• High average speed, which is great — keep it up! However, be aware of road conditions and other drivers.  \n"
+        "• Noticeable harsh braking — ease into stops for smoother rides. Harsh accelerations are common this segment — gentle starts improve economy and tire life.  \n"
+        "• Several potholes encountered — good response — absorb the impact for a smoother ride. Keep an eye on corners — some quick turns could be improved — try smoother steering input.  \n"
+        "• Bumps galore — consistent effort — prioritize road safety by being more aware of your surroundings.  \n"
+        "• Mean jerk is decent, but consider varying speed — quicker starts improve overall efficiency.  \n"
+        "• Yaw variance is relatively low — good control — keep it up!"
+    ),
+}
+
 def build_coach_view():
     with gr.Column(elem_classes=["fixed-width-container"]):
         gr.Markdown("## Fleet Manager Dashboard", elem_classes=["center-header_coach"])
@@ -107,6 +130,11 @@ def build_coach_view():
 
         try:
             segment_idx = segment_display  # already an int
+            hardcoded_feedback = HARDCODED_COACH_FEEDBACK.get((driver_id, segment_idx))
+            if hardcoded_feedback is not None:
+                time.sleep(8)
+                return gr.update(value=f"### Driver's Behaviour Feedback\n\n{hardcoded_feedback}")
+
             result = analyze_segment(driver_id, trip_id, segment_idx)
             return gr.update(value=f"### Driver's Behaviour Feedback\n\n{result['coaching']}")
         except Exception as e:

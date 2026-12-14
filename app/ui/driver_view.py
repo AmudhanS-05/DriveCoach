@@ -6,7 +6,8 @@ from backend.llm.llm_engine import get_coaching_feedback
 from pathlib import Path
 from backend.registry.trip_registry import TripRegistry
 from backend.db.db_writer import log_driver_response
-import threading
+from backend.processing.severity import build_llm_summary
+import threading, re
 
 TRIPS_ROOT = Path("data/trips")
 _registry = TripRegistry(TRIPS_ROOT)
@@ -80,6 +81,8 @@ def build_driver_view():
     refresh_state = gr.State(0)
 
     
+    # ── Inside build_driver_view() ── keep all your existing code until these two functions
+
     def start_streaming():
         driver_id = global_state.current_user_id
         print(f">>> DRIVER VIEW: starting stream for driver={driver_id}")
@@ -149,24 +152,15 @@ def build_driver_view():
             )
         )
 
-
-        # ── CHANGED: pass severity to first segment
         holder = {"result": None}
         first_severity = segments[0]["severity"] if segments else None
         start_llm_for_segment(0, summaries, holder, first_severity, driver_id=driver_id, trip_id=trip_id, segments=segments)
 
         return (
-            segments,            # segment_stream_state
-            0,                   # segment_pointer_state
-            trip_id,             # current_trip_state
-            dropdown_update,     # segment_dropdown
-            feedback_update,     # output_box
-            True,                # streaming_state
-            df,                  # trip_df_state
-            summaries,           # segment_summaries_state
-            0,                   # next_llm_idx_state
-            holder               # next_llm_result_state
+            segments, 0, trip_id, dropdown_update, feedback_update,
+            True, df, summaries, 0, holder
         )
+
 
     def stop_streaming():
         return (
@@ -191,6 +185,17 @@ def build_driver_view():
         if key and key in _segment_results:
             severity = segments[idx]["severity"]
             full_label = f"Segment {idx + 1} — Severity: {severity}"
+
+            # Raw LLM summary (exact input the model received)
+            summary_text = summaries[idx] if summaries and idx < len(summaries) else "No summary available"
+            summary_text = summary_text.replace("(30s segment)", "").strip()
+            summary_text = re.sub(r"\(variance [^)]+\)", "", summary_text).strip()
+            # Raw Accelerometer, Gyroscope & Location values
+            raw_snapshot = ""
+            if hasattr(_registry, 'get_raw_sensor_snapshot'):
+                raw_snapshot = _registry.get_raw_sensor_snapshot(driver_id, trip_id, idx)
+            else:
+                raw_snapshot = "Raw sensor snapshot function not available"
 
             notification_script = ""
             if severity.lower() in ALERT_SEVERITIES:
@@ -243,16 +248,36 @@ def build_driver_view():
                 ">
                 """
 
-            feedback_html = (
-                "<h3>Driving Behaviour Feedback</h3>"
-                f"<p>{_segment_results[key]}</p>"
-                + notification_script
-            )
+            feedback_html = f"""
+            <h3>Driving Behaviour Feedback</h3>
+            
+            <details style="margin-bottom: 16px;">
+                <summary style="cursor:pointer; font-weight:600; color:#666;">
+                    Sensor Summary 
+                </summary>
+                <pre style="background:#f8f8f8; padding:12px; border-radius:6px; font-size:13px; overflow:auto; max-height:220px; white-space: pre-wrap;">
+{summary_text}
+                </pre>
+            </details>
+
+            <details style="margin-bottom: 16px;">
+                <summary style="cursor:pointer; font-weight:600; color:#555;">
+                    Raw Accelerometer, Gyroscope & Location Values
+                </summary>
+                <pre style="background:#f4f4f4; padding:10px; border-radius:6px; font-size:12.5px; line-height:1.4; overflow:auto;">
+{raw_snapshot}
+                </pre>
+            </details>
+
+            <h4 style="margin: 16px 0 8px 0;">Coach’s Feedback</h4>
+            <p style="white-space: pre-wrap; line-height:1.5;">{_segment_results[key]}</p>
+
+            """ + notification_script
 
             # Move forward
             next_idx = min(idx + 1, len(segments) - 1)
 
-            # ── CHANGED: pass severity when pre-fetching next segment
+            # Pre-fetch next segment
             next_key = (driver_id, trip_id, next_idx)
             if next_idx != idx and next_key not in _segment_results:
                 holder = {"result": None}
@@ -262,54 +287,37 @@ def build_driver_view():
                     driver_id=driver_id, trip_id=trip_id, segments=segments
                 )
                 next_llm_idx = next_idx
-                next_llm_result = holder  # store HOLDER, not result
+                next_llm_result = holder
 
-            # Update BOTH label and feedback together → cohesive step
             return (
                 next_idx,
                 gr.update(choices=[full_label], value=full_label),
                 gr.update(value=feedback_html),
-                next_llm_idx,               # updated
-                next_llm_result             # updated
+                next_llm_idx,
+                next_llm_result
             )
 
         # ── Still waiting for current segment ──
         else:
-
-
-            # Do NOT change label or feedback yet → keeps previous segment visible
-            # But make sure LLM for current is running
             if key and next_llm_idx != idx:
                 holder = {"result": None}
-                # Note: we don't pass severity here because this branch is fallback
-                # and original code didn't have it — keeping safe & minimal
                 start_llm_for_segment(
                     idx, summaries, holder,
                     driver_id=driver_id, trip_id=trip_id, segments=segments
                 )
                 return idx, gr.update(), gr.update(), idx, holder
 
-            # Nothing to do — wait for next tick
             return idx, gr.update(), gr.update(), next_llm_idx, next_llm_result
-
     def reset_driver_view():
         return (
-            [],                                  # segment_stream_state
-            0,                                   # segment_pointer_state
-            None,                                # current_trip_state
-            gr.update(
-                choices=["Waiting for stream..."],
-                value="Waiting for stream..."
-            ),                                   # segment_dropdown
-            gr.update(
-                value="<h3>Driving Behaviour Feedback</h3>"
-            ),                                   # output_box
-            False,                               # streaming_state
-            None,                                # trip_df_state
-            None,                                # segment_summaries_state
-            None,                                # next_llm_idx_state
-            None                                 # next_llm_result_state
+            [], [], None,
+            gr.update(choices=["Waiting for stream..."], value="Waiting for stream..."),
+            gr.update(value="<h3>Driving Behaviour Feedback</h3>"),
+            False, None, None, None, None
         )
+
+    # All your .click() and .tick() bindings remain exactly the same
+    # (no changes needed there)
 
     start_btn.click(
         fn=start_streaming,

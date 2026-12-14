@@ -130,6 +130,58 @@ class TripRegistry:
         df = merge_sensor_csvs(loc, acc, gyro, max_segments=MAX_SEGMENTS)
 
         return df
+    def get_raw_sensor_snapshot(self, driver_id: str, trip_id: str, idx: int) -> str:
+        """
+        Returns a human-readable snapshot of the ACTUAL raw accelerometer,
+        gyroscope, and location values for the exact 30-second window of this segment.
+        Used only for the Driver Dashboard transparency box.
+        """
+        from datetime import timedelta
+        from backend.processing.merger import WINDOW_SECONDS
+
+        trip_dir = self.data_root / driver_id / trip_id
+        if not trip_dir.exists():
+            return "Raw data folder not found"
+
+        loc = trip_dir / "location_data.csv"
+        acc = trip_dir / "accelerometer_data.csv"
+        gyro = trip_dir / "gyroscope_data.csv"
+
+        try:
+            location_df = pd.read_csv(loc, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+            accel_df = pd.read_csv(acc, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+            gyro_df = pd.read_csv(gyro, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+        except Exception as e:
+            return f"Could not load raw CSVs: {e}"
+
+        timestamps = location_df.index
+        if idx >= len(timestamps):
+            return "Segment index out of range"
+
+        start_time = timestamps[idx]
+        end_time = start_time + timedelta(seconds=WINDOW_SECONDS)
+
+        accel_win = accel_df[start_time:end_time]
+        gyro_win = gyro_df[start_time:end_time]
+        loc_win = location_df[start_time:end_time]
+
+        if accel_win.empty or gyro_win.empty:
+            return "No raw sensor data available for this segment"
+
+        return f"""Raw Sensor Snapshot (30s window)
+Accelerometer:
+• X (lateral):  min {accel_win['accelerationX'].min():.2f}g   max {accel_win['accelerationX'].max():.2f}g   mean {accel_win['accelerationX'].mean():.2f}g
+• Y (brake/accel): min {accel_win['accelerationY'].min():.2f}g   max {accel_win['accelerationY'].max():.2f}g   mean {accel_win['accelerationY'].mean():.2f}g
+• Z (vertical):  min {accel_win['accelerationZ'].min():.2f}g   max {accel_win['accelerationZ'].max():.2f}g   mean {accel_win['accelerationZ'].mean():.2f}g
+
+Gyroscope:
+• RotationRateZ (yaw): min {gyro_win['rotationRateZ'].min():.2f}°/s   max {gyro_win['rotationRateZ'].max():.2f}°/s   mean {gyro_win['rotationRateZ'].mean():.2f}°/s
+
+Location:
+• GPS points: {len(loc_win)}
+• Speed range: {loc_win['speed'].min()*3.6:.1f}–{loc_win['speed'].max()*3.6:.1f} km/h
+• Time window: {start_time} → {end_time}
+"""
 
     def list_segment_severities(self, driver_id: str, trip_id: str):
         """
