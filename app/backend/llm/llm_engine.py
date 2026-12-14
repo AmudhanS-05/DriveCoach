@@ -1,8 +1,24 @@
 
 
+import threading
+
 DEBUG = False
 USE_STUB = False   
 coach = None
+
+# llama.cpp models are not thread-safe: the driver view, coach view and the
+# cache warm-up all call the model from different threads, so every call
+# goes through this lock.
+LLM_LOCK = threading.Lock()
+
+
+class _LockedModel:
+    def __init__(self, model):
+        self._model = model
+
+    def __call__(self, *args, **kwargs):
+        with LLM_LOCK:
+            return self._model(*args, **kwargs)
 
 
 def _log(msg):
@@ -17,7 +33,7 @@ def init_llm(model):
     Call this ONCE during app startup.
     """
     global coach
-    coach = model
+    coach = _LockedModel(model)
     _log("LLM initialized")
 
 # def is_initialized():

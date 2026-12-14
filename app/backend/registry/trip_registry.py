@@ -5,12 +5,23 @@ import pandas as pd
 
 from backend.processing.merger import merge_sensor_csvs
 from backend.processing.severity import build_llm_summary, assign_severity
-from backend.llm.llm_engine import get_coaching_feedback
+from backend.llm.feedback_cache import get_or_generate
+import threading
 # from backend.llm.llm_engine import is_initialized
 
 # if not is_initialized():
 #     raise RuntimeError("LLM not initialized at app startup")
 MAX_SEGMENTS = 15
+
+# Parsed trips are memoized process-wide (keyed by file modification times),
+# so repeated calls don't re-read ~800k CSV rows and recompute every window.
+_trip_df_cache = {}
+_raw_csv_cache = {}
+_df_cache_lock = threading.Lock()
+
+
+def _mtimes(*paths):
+    return tuple(p.stat().st_mtime_ns for p in paths)
 
 class TripRegistry:
     """
@@ -97,7 +108,7 @@ class TripRegistry:
         summary = build_llm_summary(row_dict)
         severity = assign_severity(row_dict)
         print(f">>> Calling Coach LLM for trip {trip_id}, window {idx}")
-        coaching = get_coaching_feedback(summary, severity, True)
+        coaching = get_or_generate(driver_id, trip_id, idx, summary, severity, True)
         
         print(f">>> ABOUT TO LOG TO DB: driver={driver_id}, trip={trip_id}, idx={idx}, coaching={repr(coaching[:60])}")
 
@@ -126,10 +137,34 @@ class TripRegistry:
             if not f.exists():
                 raise FileNotFoundError(f"Missing file: {f.name}")
 
+        cache_key = (str(trip_dir), _mtimes(loc, acc, gyro))
+        with _df_cache_lock:
+            df = _trip_df_cache.get(cache_key)
+        if df is not None:
+            return df
+
         # 🔑 single source of truth for segmentation
         df = merge_sensor_csvs(loc, acc, gyro, max_segments=MAX_SEGMENTS)
 
+        with _df_cache_lock:
+            _trip_df_cache[cache_key] = df
         return df
+
+    def _load_raw_csvs(self, loc, acc, gyro):
+        cache_key = (str(loc.parent), _mtimes(loc, acc, gyro))
+        with _df_cache_lock:
+            cached = _raw_csv_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        frames = tuple(
+            pd.read_csv(f, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+            for f in (loc, acc, gyro)
+        )
+        with _df_cache_lock:
+            _raw_csv_cache[cache_key] = frames
+        return frames
+
     def get_raw_sensor_snapshot(self, driver_id: str, trip_id: str, idx: int) -> str:
         """
         Returns a human-readable snapshot of the ACTUAL raw accelerometer,
@@ -148,9 +183,7 @@ class TripRegistry:
         gyro = trip_dir / "gyroscope_data.csv"
 
         try:
-            location_df = pd.read_csv(loc, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
-            accel_df = pd.read_csv(acc, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
-            gyro_df = pd.read_csv(gyro, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+            location_df, accel_df, gyro_df = self._load_raw_csvs(loc, acc, gyro)
         except Exception as e:
             return f"Could not load raw CSVs: {e}"
 

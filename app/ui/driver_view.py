@@ -2,7 +2,7 @@ import gradio as gr
 from backend.state import global_state
 from backend.services.driver_services import load_segment_severities_for_stream
 from backend.processing.severity import build_llm_summary
-from backend.llm.llm_engine import get_coaching_feedback
+from backend.llm.feedback_cache import get_or_generate
 from pathlib import Path
 from backend.registry.trip_registry import TripRegistry
 from backend.db.db_writer import log_driver_response
@@ -12,21 +12,29 @@ import threading, re
 TRIPS_ROOT = Path("data/trips")
 _registry = TripRegistry(TRIPS_ROOT)
 MAX_SEGMENTS = 15
-_llm_lock = threading.Lock() 
+_inflight = set()               # (driver_id, trip_id, idx) currently being generated
+_inflight_lock = threading.Lock()
 _segment_results = {}  # keyed by (driver_id, trip_id, idx) — never goes through gr.State
 
 ALERT_SEVERITIES = {"high", "critical"}  # adjust to match your labels
 
 # ── CHANGED: Added severity parameter + non-blocking lock + try/finally
 def start_llm_for_segment(idx, summaries, llm_result_holder, severity, driver_id=None, trip_id=None, segments=None):
+    result_key = (driver_id, trip_id, idx)
+    if result_key in _segment_results:
+        llm_result_holder["result"] = _segment_results[result_key]
+        return
+    with _inflight_lock:
+        if result_key in _inflight:
+            return  # already being generated; don't start a duplicate
+        _inflight.add(result_key)
+
     def _run():
-        if not _llm_lock.acquire(blocking=False):
-            print("LLM is currently busy. Thread exiting.")
-            return
-       
         try:
             summary = summaries[idx]
-            coaching = get_coaching_feedback(summary, severity, False)
+            # Served instantly from the feedback cache when pre-generated;
+            # otherwise waits for the (shared, locked) LLM.
+            coaching = get_or_generate(driver_id, trip_id, idx, summary, severity, False)
             llm_result_holder["result"] = coaching
 
             # Also store in module-level dict — immune to gr.State copying
@@ -46,9 +54,11 @@ def start_llm_for_segment(idx, summaries, llm_result_holder, severity, driver_id
                     )
                 except Exception as e:
                     print(f"[DB_WRITER] log_driver_response error (non-fatal): {e}")
+        except Exception as e:
+            print(f"[DRIVER_VIEW] feedback generation failed for segment {idx}: {e}")
         finally:
-            # ALWAYS release the lock so future threads can run
-            _llm_lock.release()
+            with _inflight_lock:
+                _inflight.discard(result_key)
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
@@ -302,7 +312,7 @@ def build_driver_view():
             if key and next_llm_idx != idx:
                 holder = {"result": None}
                 start_llm_for_segment(
-                    idx, summaries, holder,
+                    idx, summaries, holder, segments[idx]["severity"],
                     driver_id=driver_id, trip_id=trip_id, segments=segments
                 )
                 return idx, gr.update(), gr.update(), idx, holder

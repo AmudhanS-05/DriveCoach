@@ -9,6 +9,13 @@ from ui.login_view import build_login_view, reset_login_fields
 
 load_llm_once()
 
+# Pre-generate feedback for the first 10 segments of every trip in the
+# background, so those responses are served instantly from the cache.
+from pathlib import Path
+from backend.llm.feedback_cache import start_warmup
+from backend.registry.trip_registry import TripRegistry
+start_warmup(TripRegistry(Path("data/trips")))
+
 custom_css = """
 body {
     background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);

@@ -20,3 +20,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Generated LLM feedback cache
+app/data/cache/
