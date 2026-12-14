@@ -11,7 +11,6 @@ from backend.processing.severity import assign_severity
 from backend.registry.trip_registry import TripRegistry
 from pathlib import Path
 import threading
-import time
 trip_df_state = None
 trip_df_lock = threading.Lock()
 
@@ -19,28 +18,6 @@ TRIPS_ROOT = Path("data/trips")
 _registry = TripRegistry(TRIPS_ROOT)
 
 MAX_SEGMENTS = 15
-
-HARDCODED_COACH_FEEDBACK = {
-    ("driver_01", 1): (
-        "Great work overall. Your selected trip segment shows good control, steady driving, "
-        "and no major concerns that need urgent attention. Keep maintaining smooth braking "
-        "and acceleration, and continue to monitor your speed around corners."
-    ),
-    ("driver_02", 2): (
-        "You are doing reasonably well, but a few improvements would help. "
-        "Try smoother braking and avoid sudden acceleration in busy traffic. "
-        "Keep a little more attention on corners and your following distance."
-    ),
-    ("driver_03", 3): (
-        "A few quick analysis points based on the data:\n\n"
-        "• High average speed, which is great — keep it up! However, be aware of road conditions and other drivers.  \n"
-        "• Noticeable harsh braking — ease into stops for smoother rides. Harsh accelerations are common this segment — gentle starts improve economy and tire life.  \n"
-        "• Several potholes encountered — good response — absorb the impact for a smoother ride. Keep an eye on corners — some quick turns could be improved — try smoother steering input.  \n"
-        "• Bumps galore — consistent effort — prioritize road safety by being more aware of your surroundings.  \n"
-        "• Mean jerk is decent, but consider varying speed — quicker starts improve overall efficiency.  \n"
-        "• Yaw variance is relatively low — good control — keep it up!"
-    ),
-}
 
 def build_coach_view():
     with gr.Column(elem_classes=["fixed-width-container"]):
@@ -125,16 +102,13 @@ def build_coach_view():
         return gr.update(choices=choices, value=None)
     
     def run_analysis(driver_id, trip_id, segment_display):
-        if not driver_id or not trip_id or not segment_display:
+        # segment index 0 ("Trip 1") is valid, so check for None explicitly
+        if not driver_id or not trip_id or segment_display is None:
             return gr.update(value=" Please select driver, day, and trip.")
 
         try:
-            segment_idx = segment_display  # already an int
-            hardcoded_feedback = HARDCODED_COACH_FEEDBACK.get((driver_id, segment_idx))
-            if hardcoded_feedback is not None:
-                time.sleep(8)
-                return gr.update(value=f"### Driver's Behaviour Feedback\n\n{hardcoded_feedback}")
-
+            segment_idx = int(segment_display)
+            # Served from the feedback cache when pre-generated, else runs the LLM.
             result = analyze_segment(driver_id, trip_id, segment_idx)
             return gr.update(value=f"### Driver's Behaviour Feedback\n\n{result['coaching']}")
         except Exception as e:
@@ -147,20 +121,12 @@ def build_coach_view():
             trip_df_state = df
 
     def show_selected_segment_severity(driver_id, trip_id, segment_idx):
-        global trip_df_state  
-        time.sleep(1)
         if not driver_id or not trip_id or segment_idx is None: 
             return gr.update(value="<h3>Trip Severity</h3><p> Please select a trip.</p>")  
-        # Wait until DF is ready (very briefly)
-        for _ in range(50):  # ~0.5s max
-            with trip_df_lock:
-                if trip_df_state is not None:
-                    df = trip_df_state
-                    break
-            time.sleep(0.01)
-        else:
-            return gr.update("<h3>Trip Severity</h3><p>Loading…</p>")
         try:
+            # Memoized in the registry: instant once loaded (the background
+            # load started on day selection usually has it ready already).
+            df = _registry._load_trip_df(driver_id, trip_id)
             if segment_idx >= len(df):
                 return gr.update(value="<h3>Trip Severity</h3><p>Trip does not exist.</p>")
             row = df.iloc[segment_idx].to_dict()
