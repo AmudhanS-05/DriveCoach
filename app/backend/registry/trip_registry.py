@@ -5,6 +5,7 @@ import pandas as pd
 
 from backend.processing.merger import merge_sensor_csvs
 from backend.processing.severity import build_llm_summary, assign_severity
+from backend.processing.report import compose_coach_report
 from backend.llm.feedback_cache import get_or_generate
 import threading
 # from backend.llm.llm_engine import is_initialized
@@ -117,6 +118,8 @@ class TripRegistry:
             "severity": severity,
             "summary": summary,
             "coaching": coaching,
+            # Trip-level, severity-specific layout for the coach dashboard.
+            "report": compose_coach_report(row_dict, severity, coaching),
         }
     
     def _load_trip_df(self, driver_id: str, trip_id: str):

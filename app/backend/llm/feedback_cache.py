@@ -11,6 +11,7 @@ Disk-backed cache of LLM coaching feedback.
 
 Entries are keyed by the summary + severity text, so if the underlying
 sensor data changes, the old entry simply stops matching and is regenerated.
+Keys also carry llm_engine.PROMPT_VERSION; bumping it discards every old entry.
 """
 
 import hashlib
@@ -19,7 +20,7 @@ import os
 import threading
 from pathlib import Path
 
-from backend.llm.llm_engine import get_coaching_feedback
+from backend.llm.llm_engine import get_coaching_feedback, PROMPT_VERSION
 from backend.processing.severity import build_llm_summary, assign_severity
 
 CACHE_SEGMENTS = int(os.getenv("FEEDBACK_CACHE_SEGMENTS", "10"))
@@ -34,7 +35,7 @@ _warmup_started = False
 
 def _make_key(role, driver_id, trip_id, idx, summary, severity):
     digest = hashlib.sha1(f"{severity}\n{summary}".encode("utf-8")).hexdigest()[:12]
-    return f"{role}|{driver_id}|{trip_id}|{int(idx)}|{digest}"
+    return f"v{PROMPT_VERSION}|{role}|{driver_id}|{trip_id}|{int(idx)}|{digest}"
 
 
 def _load():
@@ -44,8 +45,12 @@ def _load():
             return
         if CACHE_PATH.exists():
             try:
-                _cache.update(json.loads(CACHE_PATH.read_text(encoding="utf-8")))
-                print(f">>> Feedback cache: loaded {len(_cache)} entries from {CACHE_PATH}")
+                stored = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+                prefix = f"v{PROMPT_VERSION}|"
+                _cache.update({k: v for k, v in stored.items() if k.startswith(prefix)})
+                dropped = len(stored) - len(_cache)
+                print(f">>> Feedback cache: loaded {len(_cache)} entries from {CACHE_PATH}"
+                      + (f" (discarded {dropped} from an older prompt version)" if dropped else ""))
             except Exception as e:
                 print(f">>> Feedback cache: could not read {CACHE_PATH} ({e}); starting empty")
         _loaded = True

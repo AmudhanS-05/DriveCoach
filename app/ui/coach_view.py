@@ -110,7 +110,7 @@ def build_coach_view():
             segment_idx = int(segment_display)
             # Served from the feedback cache when pre-generated, else runs the LLM.
             result = analyze_segment(driver_id, trip_id, segment_idx)
-            return gr.update(value=f"### Driver's Behaviour Feedback\n\n{result['coaching']}")
+            return gr.update(value=result["report"])
         except Exception as e:
             return gr.update(value=f" Error: {e}")
     

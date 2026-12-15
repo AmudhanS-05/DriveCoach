@@ -6,6 +6,19 @@ DEBUG = False
 USE_STUB = False   
 coach = None
 
+# Bump this whenever the prompt, prefill or sampling settings change, so the
+# feedback cache drops old responses and regenerates them.
+PROMPT_VERSION = "2"
+
+# Severity-specific "prefill": the assistant's reply is started with this text
+# and the model continues from it. The trained system/user prompt is untouched,
+# but MEDIUM and HIGH answers are steered into clearly different tones.
+SEVERITY_PREFILL = True
+SEVERITY_OPENERS = {
+    "MEDIUM": "Overall this was a fair drive with some clear room for improvement. The main thing to work on is",
+    "HIGH": "This drive showed serious safety concerns that need to be addressed right away. The most urgent problems were",
+}
+
 # llama.cpp models are not thread-safe: the driver view, coach view and the
 # cache warm-up all call the model from different threads, so every call
 # goes through this lock.
@@ -52,7 +65,8 @@ def get_coaching_feedback(summary: str, severity: str, is_coach: bool) -> str:
     if coach is None:
         raise RuntimeError("LLM not initialized. Call init_llm() first.")
 
-    prompt = _build_prompt(summary)
+    opener = SEVERITY_OPENERS.get(severity, "") if SEVERITY_PREFILL else ""
+    prompt = _build_prompt(summary) + opener
 
     _log("Sending prompt to LLM")
 
@@ -115,6 +129,9 @@ def get_coaching_feedback(summary: str, severity: str, is_coach: bool) -> str:
     print(">>> RAW RESULT TYPE:", type(output))
     print(">>> RAW RESULT:", output)
     text = output["choices"][0]["text"]
+    if opener:
+        # The model only returns the continuation; put the opener back in front.
+        text = opener + (text if text[:1] in (" ", ",", ".", ":", "\n") else " " + text)
 
     replacements = {
         "segment": "trip",
