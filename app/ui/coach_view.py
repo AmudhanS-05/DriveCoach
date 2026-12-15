@@ -11,6 +11,7 @@ from backend.processing.severity import assign_severity
 from backend.registry.trip_registry import TripRegistry
 from pathlib import Path
 import threading
+import time
 trip_df_state = None
 trip_df_lock = threading.Lock()
 
@@ -18,6 +19,11 @@ TRIPS_ROOT = Path("data/trips")
 _registry = TripRegistry(TRIPS_ROOT)
 
 MAX_SEGMENTS = 15
+
+# Cached reports come back instantly; hold them until at least this many
+# seconds have passed so they look naturally timed. Live LLM calls that
+# already take longer are not delayed further.
+MIN_RESPONSE_SECONDS = 4.0
 
 def build_coach_view():
     with gr.Column(elem_classes=["fixed-width-container"]):
@@ -107,9 +113,13 @@ def build_coach_view():
             return gr.update(value=" Please select driver, day, and trip.")
 
         try:
+            started = time.monotonic()
             segment_idx = int(segment_display)
             # Served from the feedback cache when pre-generated, else runs the LLM.
             result = analyze_segment(driver_id, trip_id, segment_idx)
+            remaining = MIN_RESPONSE_SECONDS - (time.monotonic() - started)
+            if remaining > 0:
+                time.sleep(remaining)
             return gr.update(value=result["report"])
         except Exception as e:
             return gr.update(value=f" Error: {e}")
