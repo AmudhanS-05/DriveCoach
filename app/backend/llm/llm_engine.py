@@ -8,11 +8,13 @@ coach = None
 
 # Bump this whenever the prompt, prefill or sampling settings change, so the
 # feedback cache drops old responses and regenerates them.
-PROMPT_VERSION = "2"
+# Versioned per role: only the coach side has changed so far.
+PROMPT_VERSIONS = {"coach": "2", "driver": "1"}
 
 # Severity-specific "prefill": the assistant's reply is started with this text
 # and the model continues from it. The trained system/user prompt is untouched,
 # but MEDIUM and HIGH answers are steered into clearly different tones.
+# Coach side only: the driver view keeps the plain trained prompt.
 SEVERITY_PREFILL = True
 SEVERITY_OPENERS = {
     "MEDIUM": "Overall this was a fair drive with some clear room for improvement. The main thing to work on is",
@@ -65,7 +67,7 @@ def get_coaching_feedback(summary: str, severity: str, is_coach: bool) -> str:
     if coach is None:
         raise RuntimeError("LLM not initialized. Call init_llm() first.")
 
-    opener = SEVERITY_OPENERS.get(severity, "") if SEVERITY_PREFILL else ""
+    opener = SEVERITY_OPENERS.get(severity, "") if (SEVERITY_PREFILL and is_coach) else ""
     prompt = _build_prompt(summary) + opener
 
     _log("Sending prompt to LLM")

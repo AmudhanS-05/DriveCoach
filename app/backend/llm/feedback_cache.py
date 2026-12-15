@@ -11,7 +11,8 @@ Disk-backed cache of LLM coaching feedback.
 
 Entries are keyed by the summary + severity text, so if the underlying
 sensor data changes, the old entry simply stops matching and is regenerated.
-Keys also carry llm_engine.PROMPT_VERSION; bumping it discards every old entry.
+Keys also carry the role's llm_engine.PROMPT_VERSIONS entry; bumping it
+discards that role's old entries (the other role's are kept).
 """
 
 import hashlib
@@ -20,7 +21,7 @@ import os
 import threading
 from pathlib import Path
 
-from backend.llm.llm_engine import get_coaching_feedback, PROMPT_VERSION
+from backend.llm.llm_engine import get_coaching_feedback, PROMPT_VERSIONS
 from backend.processing.severity import build_llm_summary, assign_severity
 
 CACHE_SEGMENTS = int(os.getenv("FEEDBACK_CACHE_SEGMENTS", "10"))
@@ -35,7 +36,7 @@ _warmup_started = False
 
 def _make_key(role, driver_id, trip_id, idx, summary, severity):
     digest = hashlib.sha1(f"{severity}\n{summary}".encode("utf-8")).hexdigest()[:12]
-    return f"v{PROMPT_VERSION}|{role}|{driver_id}|{trip_id}|{int(idx)}|{digest}"
+    return f"v{PROMPT_VERSIONS[role]}|{role}|{driver_id}|{trip_id}|{int(idx)}|{digest}"
 
 
 def _load():
@@ -46,8 +47,12 @@ def _load():
         if CACHE_PATH.exists():
             try:
                 stored = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-                prefix = f"v{PROMPT_VERSION}|"
-                _cache.update({k: v for k, v in stored.items() if k.startswith(prefix)})
+                current = tuple(f"v{ver}|{role}|" for role, ver in PROMPT_VERSIONS.items())
+                for k, v in stored.items():
+                    if k.startswith(("driver|", "coach|")):
+                        k = "v1|" + k  # entries saved before keys were versioned
+                    if k.startswith(current):
+                        _cache[k] = v
                 dropped = len(stored) - len(_cache)
                 print(f">>> Feedback cache: loaded {len(_cache)} entries from {CACHE_PATH}"
                       + (f" (discarded {dropped} from an older prompt version)" if dropped else ""))
